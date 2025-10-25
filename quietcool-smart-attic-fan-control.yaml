@@ -52,7 +52,7 @@ ble_client:
       - delay: 2s
       - script.execute:
           id: send_ble_msg
-          msg: !lambda return "{\"Api\":\"Login\",\"PhoneID\":\"" + id(pair_id).state + "\"}";
+          msg: !lambda return "{\"A\":13,\"P\":\"" + id(pair_id).state + "\"}";
       - script.wait: send_ble_msg
 
 # Global Variables and Utilities
@@ -84,7 +84,7 @@ script:
     then:
       - script.execute:
           id: send_ble_msg
-          msg: !lambda return "{\"Api\":\"SetMode\",\"Mode\":\"" + mode + "\"}";
+          msg: !lambda return "{\"A\":9,\"M\":\"" + mode + "\"}";
       - script.wait: send_ble_msg
   - id: set_timer
     parameters:
@@ -94,7 +94,7 @@ script:
     then:
       - script.execute:
           id: send_ble_msg
-          msg: !lambda return "{\"Api\":\"SetTime\",\"SetHour\":" + std::to_string(hours) + ",\"SetMinute\":" + std::to_string(minutes) + ",\"SetTime_Range\":\"" + speed + "\"}";
+          msg: !lambda return "{\"A\":7,\"H\":" + std::to_string(hours) + ",\"M\":" + std::to_string(minutes) + ",\"R\":\"" + speed + "\"}";
       - script.wait: send_ble_msg
   - id: send_ble_msg
     parameters:
@@ -219,7 +219,7 @@ button:
       then:
         - script.execute:
             id: send_ble_msg
-            msg: !lambda return "{\"Api\":\"Pair\",\"PhoneID\":\"" + id(pair_id).state + "\"}";
+            msg: !lambda return "{\"A\":14,\"P\":\"" + id(pair_id).state + "\"}";
         - script.wait: send_ble_msg
 
 # Sensor Templates and Configurations
@@ -339,48 +339,131 @@ text_sensor:
               id(quietcool_ble_data).publish_state(accumulated);
               ESP_LOGD("quietcool", "Received JSON data: %s", accumulated.c_str());
               bool parsed = false;
-              json::parse_json(accumulated, [&parsed](JsonObject root) -> bool {
+              // substr to remove "QQ" prefix from JSON response
+              json::parse_json(accumulated.substr(2), [&parsed](JsonObject root) -> bool {
                 parsed = true;
                 
-                // Iterate through all JSON keys
+                 // Determine API (A) and populate sensors/text sensors accordingly
+                int api = 0;
+                if (!root["A"].isNull()) {
+                  api = root["A"].as<int>();
+                }
+
                 for (JsonObject::iterator it = root.begin(); it != root.end(); ++it) {
                   std::string key = it->key().c_str();
-                  std::string transformed;
-                  
-                  // Convert to snake_case, handling existing underscores
-                  for (size_t i = 0; i < key.length(); i++) {
-                    if (std::isupper(key[i])) {
-                      // Add underscore before uppercase letters, but not if:
-                      // - it's the first character
-                      // - previous character was already an underscore
-                      if (i > 0 && key[i-1] != '_') {
-                        transformed += '_';
-                      }
-                      transformed += std::tolower(key[i]);
-                    } else {
-                      transformed += key[i];
+
+                  if (key == "A") {
+                    continue; // Already processed API
+                  }
+
+                  // GetWorkState
+                  if (api == 1) {
+                    if (key == "C") { // Control Type but not currently used
+                      continue;
+                    }
+                    if (key == "M") { // Mode
+                      id(mode).publish_state(it->value().as<std::string>());
+                      continue;
+                    }
+                    if (key == "R") { // Range
+                      id(range).publish_state(it->value().as<std::string>());
+                      continue;
+                    }
+                    if (key == "S") { // Sensor state
+                      id(sensor_state).publish_state(it->value().as<std::string>());
+                      continue;
+                    }
+                    if (key == "T") { // Temp sample (example shows 553 -> probably 55.3)
+                      float v = it->value().as<float>() / 10.0f;
+                      id(temp_sample).publish_state(v);
+                      continue;
+                    }
+                    if (key == "H") { // Humidity sample
+                      id(humidity_sample).publish_state(it->value().as<float>());
+                      continue;
                     }
                   }
-                  
-                  // Try to find a matching sensor
-                  auto *sensor = App.get_sensor_by_key(fnv1_hash(transformed.c_str()));
-                  if (sensor != nullptr) {
-                    float value = it->value().as<float>();
-                    sensor->publish_state(value);
-                    continue;
+
+                  // GetParameter
+                  if (api == 2) {
+                    if (key == "B") { // Mode (sometimes returned as B)
+                      id(mode).publish_state(it->value().as<std::string>());
+                      continue;
+                    }
+                    if (key == "C") { // Fan type
+                      id(fan_type).publish_state(it->value().as<std::string>());
+                      continue;
+                    }
+                    if (key == "D") { // GetTemp_H
+                      float v = it->value().as<float>();
+                      if (v != 255.0f) {
+                        // 255.0f would mean it's initially 255, which is a special value indicating "not set"
+                        v = v / 10.0f;
+                      }
+                      id(get_temp_h).publish_state(v);
+                      continue;
+                    }
+                    if (key == "F") { // GetTemp_L
+                      float v = it->value().as<float>();
+                      if (v != 255.0f) {
+                        // 255.0f would mean it's initially 255, which is a special value indicating "not set"
+                        v = v / 10.0f;
+                      }
+                      id(get_temp_l).publish_state(v);
+                      continue;
+                    }
+                    if (key == "G") { // GetHum_H
+                      id(get_hum_h).publish_state(it->value().as<float>());
+                      continue;
+                    }
+                    if (key == "H") { // GetHum_L
+                      id(get_hum_l).publish_state(it->value().as<float>());
+                      continue;
+                    }
+                    if (key == "I") { // GetHum_Range
+                      id(get_hum_range).publish_state(it->value().as<std::string>());
+                      continue;
+                    }
+                    if (key == "J") { // GetHour
+                      id(get_hour).publish_state(it->value().as<float>());
+                      continue;
+                    }
+                    if (key == "K") { // GetMinute
+                      id(get_minute).publish_state(it->value().as<float>());
+                      continue;
+                    }
+                    if (key == "L") { // GetTime_Range
+                      id(get_time_range).publish_state(it->value().as<std::string>());
+                      continue;
+                    }
+                    if (key == "M") { // Pair state
+                      id(pair_state).publish_state(it->value().as<std::string>());
+                      continue;
+                    }
                   }
-                  
-                  // Try to find a matching text sensor
-                  auto *text_sensor = App.get_text_sensor_by_key(fnv1_hash(transformed.c_str()));
-                  if (text_sensor != nullptr) {
-                    std::string value = it->value().as<std::string>();
-                    text_sensor->publish_state(value);
-                    continue;
+
+                  // GetFanInfo
+                  if (api == 17) {
+                    if (key == "N") { // Name
+                      id(name).publish_state(it->value().as<std::string>());
+                      continue;
+                    }
+                    if (key == "M") { // Model
+                      id(model).publish_state(it->value().as<std::string>());
+                      continue;
+                    }
+                    if (key == "S") { // Serial number
+                      id(serial_num).publish_state(it->value().as<std::string>());
+                      continue;
+                    }
+                    if (key == "G") { // GuideSetup but not currently used
+                      continue;
+                    }
                   }
-                  
-                  ESP_LOGD("quietcool", "No sensor found for key: %s", transformed.c_str());
+
+                  ESP_LOGD("quietcool", "No mapping for API %d key: %s", api, key.c_str());
                 }
-                
+
                 return true;
               });
               if (!parsed) {
@@ -401,17 +484,20 @@ interval:
     then:
       - script.execute:
           id: send_ble_msg
-          msg: !lambda return "{\"Api\":\"GetParameter\"}";
+          # GetParameter
+          msg: !lambda return "{\"A\":2}";
       - script.wait: send_ble_msg
       - delay: 5s
       - script.execute:
           id: send_ble_msg
-          msg: !lambda return "{\"Api\":\"GetWorkState\"}";
+          # GetWorkState
+          msg: !lambda return "{\"A\":1}";
       - script.wait: send_ble_msg
       - delay: 5s
       - script.execute:
           id: send_ble_msg
-          msg: !lambda return "{\"Api\":\"GetFanInfo\"}";
+          # GetFanInfo
+          msg: !lambda return "{\"A\":17}";
       - script.wait: send_ble_msg
 
 time:
